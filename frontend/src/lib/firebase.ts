@@ -29,6 +29,14 @@ export function isFirebaseConfigured(): boolean {
   );
 }
 
+/** Initialize Firebase on startup when env vars are set; returns null otherwise. */
+export function initializeFirebaseIfConfigured(): FirebaseApp | null {
+  if (!isFirebaseConfigured()) {
+    return null;
+  }
+  return getFirebaseApp();
+}
+
 /** Return the initialized Firebase App instance (safe across Vite HMR). */
 export function getFirebaseApp(): FirebaseApp {
   if (!isFirebaseConfigured()) {
