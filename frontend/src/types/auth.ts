@@ -1,7 +1,8 @@
 export type UserRole = "teacher" | "student";
 
 export interface AuthenticatedUser {
-  id: number;
+  id: number | string;
+  uid?: string;
   role: UserRole;
   full_name: string;
   email: string;

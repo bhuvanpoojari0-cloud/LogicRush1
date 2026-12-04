@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -7,6 +7,7 @@ from app.api.deps import get_current_teacher, get_db
 from app.models.lesson import Lesson, Subject
 from app.models.user import Teacher
 from app.schemas.lesson import SubjectCreateRequest, SubjectResponse
+from app.services.firestore_service import save_subject_record
 
 router = APIRouter(prefix="/subjects", tags=["Subjects"])
 
@@ -50,6 +51,7 @@ def list_teacher_subjects(
 )
 def create_subject(
     payload: SubjectCreateRequest,
+    request: Request,
     teacher: Teacher = Depends(get_current_teacher),
     db: Session = Depends(get_db),
 ) -> SubjectResponse:
@@ -76,6 +78,22 @@ def create_subject(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Could not create subject: {exc}",
         ) from exc
+
+    fb_user = getattr(request.state, "firebase_user", None)
+    if isinstance(fb_user, dict) and fb_user.get("uid"):
+        try:
+            save_subject_record(
+                str(fb_user["uid"]),
+                subject.id,
+                {
+                    "id": subject.id,
+                    "name": subject.name,
+                    "grade_or_semester": subject.grade_or_semester,
+                    "description": subject.description,
+                },
+            )
+        except Exception:
+            pass
 
     return SubjectResponse(
         id=subject.id,

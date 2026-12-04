@@ -1,12 +1,43 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /teachers/{userId} {
+    match /users/{userId} {
       allow read, write: if request.auth != null && request.auth.uid == userId;
     }
-    match /students/{userId} {
+    match /users/{userId}/{document=**} {
       allow read, write: if request.auth != null && request.auth.uid == userId;
     }
+
+    // Lessons: teachers can create/read/update/delete their own lessons;
+    // students can only query a single lesson by code (never list all lessons).
+    match /lessons/{lessonId} {
+      allow create: if request.auth != null
+        && request.resource.data.teacherId == request.auth.uid;
+      allow update, delete: if request.auth != null
+        && resource.data.teacherId == request.auth.uid;
+      allow get: if request.auth != null;
+      allow list: if request.auth != null
+        && (
+          resource.data.teacherId == request.auth.uid
+          || request.query.limit <= 1
+        );
+    }
+
+    // Results: teachers can read results for their own lessons;
+    // students can read and create only their own single submission.
+    match /results/{resultId} {
+      allow read: if request.auth != null
+        && (
+          resource.data.studentId == request.auth.uid
+          || resource.data.teacherId == request.auth.uid
+        );
+      allow create: if request.auth != null
+        && request.resource.data.studentId == request.auth.uid
+        && resultId == (request.resource.data.lessonId + "_" + request.auth.uid)
+        && !exists(/databases/$(database)/documents/results/$(resultId));
+      allow update, delete: if false;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

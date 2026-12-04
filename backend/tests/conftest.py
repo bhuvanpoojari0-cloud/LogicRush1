@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import app.models  # noqa: F401 - register all 12 ORM models
-from app.api.deps import get_db
+from app.api.deps import get_db, get_optional_db
 from app.db.base import Base
 from app.main import app
 
@@ -35,6 +35,7 @@ def db_client() -> Generator[TestClient, None, None]:
             db.close()
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_optional_db] = override_get_db
     try:
         with TestClient(app) as client:
             yield client

@@ -5,6 +5,11 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+*.sqlite*
 
 # Node / Frontend
 node_modules/

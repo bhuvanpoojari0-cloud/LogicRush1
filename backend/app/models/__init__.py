@@ -10,11 +10,30 @@ from app.models.lesson import (
     StudentEnrollment,
     Subject,
 )
+from app.models.classmind import (
+    CmAttempt,
+    CmEnrollment,
+    CmLesson,
+    CmLessonLevel,
+    CmLessonProgress,
+    CmQuestion,
+    CmStudent,
+    CmSubject,
+)
+from app.models.studio import StudioLessonRecord, StudioResultRecord
 from app.models.user import Student, Teacher
 
 __all__ = [
     "Assignment",
     "AssignmentSubmission",
+    "CmAttempt",
+    "CmEnrollment",
+    "CmLesson",
+    "CmLessonLevel",
+    "CmLessonProgress",
+    "CmQuestion",
+    "CmStudent",
+    "CmSubject",
     "DifficultyLevel",
     "GeneratedLessonContentRecord",
     "Lesson",
@@ -23,6 +42,8 @@ __all__ = [
     "QuizQuestion",
     "Student",
     "StudentEnrollment",
+    "StudioLessonRecord",
+    "StudioResultRecord",
     "Subject",
     "Teacher",
 ]

@@ -1,82 +1,90 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { motion } from "framer-motion";
 import {
   AlertCircle,
   BarChart3,
   BookOpen,
   Check,
-  ClipboardCheck,
+  ChevronDown,
+  ChevronUp,
   Copy,
-  KeyRound,
   Layers,
   Loader2,
   Plus,
-  Power,
   RefreshCw,
+  RotateCw,
   Users,
-  X,
 } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
-  createTeacherSubject,
-  formatAccessCode,
-  getLessonStudents,
-  listLessons,
-  listTeacherSubjects,
-  regenerateLessonCode,
-  toggleLessonAccess,
-} from "../api/lessons";
+  createCmSubject,
+  listCmLessons,
+  listCmSubjects,
+  regenerateCmSubjectCode,
+} from "../api/classmind";
+import { FormattedExplanation } from "../components/lessons/FormattedExplanation";
 import { useToast } from "../components/ui/ToastProvider";
 import { useAuth } from "../context/AuthContext";
-import type {
-  LessonSavedResponse,
-  LessonStudentsResponse,
-  SubjectResponse,
-} from "../types/lesson";
+import {
+  SEMESTER_OPTIONS,
+  STUDENT_GROUP_OPTIONS,
+  type CmLessonTeacher,
+  type CmSubject,
+  type LevelOption,
+  type OptionLetter,
+  type SemesterOption,
+  type StudentGroupOption,
+} from "../types/classmind";
+
+const LEVEL_TABS: LevelOption[] = ["Beginner", "Intermediate", "Advanced"];
+const OPTION_LETTERS: OptionLetter[] = ["A", "B", "C", "D"];
 
 export function TeacherDashboardPage() {
   const { user } = useAuth();
   const { showToast } = useToast();
+  const navigate = useNavigate();
 
-  const [lessons, setLessons] = useState<LessonSavedResponse[]>([]);
-  const [subjects, setSubjects] = useState<SubjectResponse[]>([]);
-  const [selectedSubjectFilter, setSelectedSubjectFilter] =
-    useState<string>("ALL");
-
+  const [subjects, setSubjects] = useState<CmSubject[]>([]);
+  const [lessons, setLessons] = useState<CmLessonTeacher[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<number | null>(null);
-  const [busyLessonId, setBusyLessonId] = useState<number | null>(null);
 
-  // Quick Add Subject state
-  const [showSubjectForm, setShowSubjectForm] = useState(false);
+  // Create Subject Form
+  const [showCreateSubject, setShowCreateSubject] = useState(false);
   const [subjName, setSubjName] = useState("");
-  const [subjGrade, setSubjGrade] = useState("");
+  const [studentGroup, setStudentGroup] =
+    useState<StudentGroupOption>("Engineering");
+  const [branch, setBranch] = useState("");
+  const [semester, setSemester] = useState<SemesterOption>("Sem 1");
   const [isCreatingSubject, setIsCreatingSubject] = useState(false);
 
-  const [studentsModal, setStudentsModal] = useState<{
-    open: boolean;
-    loading: boolean;
-    error: string | null;
-    data: LessonStudentsResponse | null;
-  }>({ open: false, loading: false, error: null, data: null });
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [busyCodeId, setBusyCodeId] = useState<string | null>(null);
+  const [expandedSubjectId, setExpandedSubjectId] = useState<string | null>(
+    null
+  );
+  const [expandedLessonId, setExpandedLessonId] = useState<string | null>(null);
+  const [previewLevel, setPreviewLevel] = useState<LevelOption>("Beginner");
 
   const loadData = useCallback(async (signal?: AbortSignal) => {
     setIsLoading(true);
     setErrorMessage(null);
     try {
-      const [lessonItems, subjectItems] = await Promise.all([
-        listLessons(signal),
-        listTeacherSubjects(signal),
+      const [subjData, lessonData] = await Promise.all([
+        listCmSubjects(signal),
+        listCmLessons(undefined, signal),
       ]);
-      setLessons(lessonItems);
-      setSubjects(subjectItems);
+      setSubjects(subjData);
+      setLessons(lessonData);
+      if (subjData.length > 0) {
+        setExpandedSubjectId((prev) => prev ?? subjData[0].id);
+      }
     } catch (error: unknown) {
       if (error instanceof DOMException && error.name === "AbortError") return;
       setErrorMessage(
         error instanceof Error
           ? error.message
-          : "Unable to load teacher workspace data."
+          : "Unable to load subjects and lessons."
       );
     } finally {
       setIsLoading(false);
@@ -91,24 +99,31 @@ export function TeacherDashboardPage() {
 
   const handleCreateSubject = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!subjName.trim() || !subjGrade.trim()) {
-      showToast("Please enter both subject name and grade/semester.", "error");
+    if (subjName.trim().length < 2) {
+      showToast("Please enter a subject name.", "error");
       return;
     }
     setIsCreatingSubject(true);
     try {
-      const created = await createTeacherSubject({
+      const created = await createCmSubject({
         name: subjName.trim(),
-        grade_or_semester: subjGrade.trim(),
+        student_group: studentGroup,
+        engineering_branch:
+          studentGroup === "Engineering" ? branch.trim() || null : null,
+        semester: studentGroup === "Engineering" ? semester : null,
       });
-      setSubjects((prev) => [...prev, created]);
+      setSubjects((prev) => [created, ...prev]);
+      setExpandedSubjectId(created.id);
       setSubjName("");
-      setSubjGrade("");
-      setShowSubjectForm(false);
-      showToast(`Subject "${created.name}" created.`, "success");
+      setBranch("");
+      setShowCreateSubject(false);
+      showToast(
+        `Created "${created.name}" with code ${created.join_code}`,
+        "success"
+      );
     } catch (error: unknown) {
       showToast(
-        error instanceof Error ? error.message : "Could not create subject.",
+        error instanceof Error ? error.message : "Failed to create subject.",
         "error"
       );
     } finally {
@@ -116,560 +131,464 @@ export function TeacherDashboardPage() {
     }
   };
 
-  const handleCopyCode = async (lessonId: number, code: string) => {
+  const handleCopyCode = async (subj: CmSubject) => {
     try {
-      const formatted = formatAccessCode(code);
-      await navigator.clipboard.writeText(formatted);
-      setCopiedId(lessonId);
-      showToast(`Copied joining code ${formatted}`, "success");
-      window.setTimeout(() => {
-        setCopiedId((current) => (current === lessonId ? null : current));
-      }, 2000);
+      await navigator.clipboard.writeText(subj.join_code);
+      setCopiedId(subj.id);
+      showToast(`Copied subject code ${subj.join_code}`, "success");
+      setTimeout(() => setCopiedId(null), 2000);
     } catch {
-      showToast("Clipboard copy failed. Copy the code manually.", "error");
+      showToast("Copy failed. Please copy the code manually.", "error");
     }
   };
 
-  const handleRegenerateCode = async (lessonId: number) => {
-    setBusyLessonId(lessonId);
+  const handleRegenerateCode = async (subj: CmSubject) => {
+    setBusyCodeId(subj.id);
     try {
-      const updated = await regenerateLessonCode(lessonId);
-      setLessons((prev) =>
-        prev.map((item) =>
-          item.id === lessonId
-            ? {
-                ...item,
-                access_code: updated.access_code,
-                is_access_enabled: updated.is_access_enabled,
-                updated_at: updated.updated_at,
-              }
-            : item
-        )
+      const updated = await regenerateCmSubjectCode(subj.id);
+      setSubjects((prev) =>
+        prev.map((item) => (item.id === subj.id ? updated : item))
       );
-      showToast(
-        `New joining code: ${formatAccessCode(updated.access_code)}`,
-        "success"
-      );
+      showToast(`New subject code: ${updated.join_code}`, "success");
     } catch (error: unknown) {
       showToast(
-        error instanceof Error
-          ? error.message
-          : "Failed to regenerate access code.",
+        error instanceof Error ? error.message : "Could not regenerate code.",
         "error"
       );
     } finally {
-      setBusyLessonId(null);
+      setBusyCodeId(null);
     }
   };
-
-  const handleToggleAccess = async (
-    lessonId: number,
-    nextEnabled: boolean
-  ) => {
-    setBusyLessonId(lessonId);
-    try {
-      const updated = await toggleLessonAccess(lessonId, nextEnabled);
-      setLessons((prev) =>
-        prev.map((item) =>
-          item.id === lessonId
-            ? {
-                ...item,
-                is_access_enabled: updated.is_access_enabled,
-                updated_at: updated.updated_at,
-              }
-            : item
-        )
-      );
-      showToast(
-        nextEnabled ? "Student access enabled." : "Student access disabled.",
-        "info"
-      );
-    } catch (error: unknown) {
-      showToast(
-        error instanceof Error
-          ? error.message
-          : "Failed to update access status.",
-        "error"
-      );
-    } finally {
-      setBusyLessonId(null);
-    }
-  };
-
-  const handleOpenStudents = async (lessonId: number) => {
-    setStudentsModal({ open: true, loading: true, error: null, data: null });
-    try {
-      const data = await getLessonStudents(lessonId);
-      setStudentsModal({ open: true, loading: false, error: null, data });
-    } catch (error: unknown) {
-      setStudentsModal({
-        open: true,
-        loading: false,
-        error:
-          error instanceof Error
-            ? error.message
-            : "Could not load joined students.",
-        data: null,
-      });
-    }
-  };
-
-  const filteredLessons = useMemo(() => {
-    if (selectedSubjectFilter === "ALL") return lessons;
-    return lessons.filter((l) => l.subject === selectedSubjectFilter);
-  }, [lessons, selectedSubjectFilter]);
 
   return (
-    <section className="py-8 sm:py-12 px-4 sm:px-6 lg:px-8">
-      <div className="mx-auto max-w-7xl space-y-8">
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-          <div className="space-y-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-white px-3.5 py-1 text-xs font-semibold text-blue-700 shadow-2xs">
-              <KeyRound className="h-3.5 w-3.5" />
-              <span>
-                {user?.full_name}
-                {user?.department ? ` • ${user.department}` : ""}
-              </span>
+    <section className="py-8 sm:py-10 px-4 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-6xl space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 border border-indigo-200/80 px-3 py-1 text-xs font-semibold text-indigo-700">
+              <Layers className="h-3.5 w-3.5" />
+              <span>My Lessons · Subject Workspace</span>
             </span>
-            <h1 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-900">
-              Subjects, Lessons &amp; Access Codes
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 mt-2">
+              Welcome, {user?.full_name || "Educator"}
             </h1>
-            <p className="max-w-2xl text-sm sm:text-base text-slate-600">
-              Manage your own subjects, saved lessons, unique joining codes, and
-              enrolled students.
+            <p className="text-sm text-slate-600 mt-1">
+              Create subjects with 6-character join codes and publish 3-level
+              lessons (Beginner, Intermediate, Advanced) inside each subject.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-3">
             <Link
               to="/teacher/analytics"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-4 py-2.5 text-xs sm:text-sm font-semibold text-violet-700 hover:bg-violet-100 transition-colors"
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 shadow-2xs"
             >
-              <BarChart3 className="h-4 w-4" />
-              <span>Analytics</span>
-            </Link>
-            <Link
-              to="/teacher/assessments"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs sm:text-sm font-semibold text-indigo-700 hover:bg-indigo-100 transition-colors"
-            >
-              <ClipboardCheck className="h-4 w-4" />
-              <span>Quizzes &amp; Grading</span>
+              <BarChart3 className="h-4 w-4 text-indigo-600" />
+              <span>Student Performance</span>
             </Link>
             <button
               type="button"
-              onClick={() => void loadData()}
-              disabled={isLoading}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 cursor-pointer"
+              onClick={() => setShowCreateSubject((v) => !v)}
+              className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-sm font-semibold text-indigo-700 hover:bg-indigo-100 cursor-pointer"
             >
-              <RefreshCw
-                className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`}
-              />
-              <span>Refresh</span>
+              <Plus className="h-4 w-4" />
+              <span>New Subject</span>
             </button>
             <Link
               to="/lessons/generate"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-md shadow-indigo-500/25 hover:shadow-lg transition-all"
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 px-5 py-2.5 text-sm font-semibold text-white shadow-md shadow-indigo-500/20 hover:shadow-lg transition-all"
             >
               <Plus className="h-4 w-4" />
-              <span>New Lesson</span>
+              <span>Create Lesson &amp; Quiz</span>
             </Link>
           </div>
         </div>
 
-        {/* My Subjects Section */}
-        <div className="rounded-3xl border border-slate-200/90 bg-white p-6 shadow-sm space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Layers className="h-5 w-5 text-indigo-600" />
-              <h2 className="font-display text-lg font-bold text-slate-900">
-                My Subjects ({subjects.length})
-              </h2>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowSubjectForm((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>{showSubjectForm ? "Close" : "Add Subject"}</span>
-            </button>
-          </div>
-
-          <AnimatePresence>
-            {showSubjectForm && (
-              <motion.form
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                onSubmit={handleCreateSubject}
-                className="overflow-hidden grid grid-cols-1 sm:grid-cols-12 gap-3 rounded-2xl border border-indigo-100 bg-indigo-50/40 p-4"
-              >
+        {/* Create Subject Form */}
+        {showCreateSubject && (
+          <motion.form
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            onSubmit={handleCreateSubject}
+            className="rounded-3xl border border-indigo-200 bg-white p-5 sm:p-6 shadow-md space-y-4"
+          >
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              Create Subject
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 mb-1">
+                  Subject Name
+                </label>
                 <input
                   type="text"
                   value={subjName}
                   onChange={(e) => setSubjName(e.target.value)}
-                  placeholder="Subject name (e.g. Physics)"
-                  className="sm:col-span-5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm focus:border-blue-500 focus:outline-none"
+                  placeholder="e.g. Science / Data Structures"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
                 />
-                <input
-                  type="text"
-                  value={subjGrade}
-                  onChange={(e) => setSubjGrade(e.target.value)}
-                  placeholder="Grade / Semester (e.g. Grade 10)"
-                  className="sm:col-span-4 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm focus:border-blue-500 focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={isCreatingSubject}
-                  className="sm:col-span-3 inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60 cursor-pointer"
-                >
-                  {isCreatingSubject ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Plus className="h-3.5 w-3.5" />
-                  )}
-                  <span>Save Subject</span>
-                </button>
-              </motion.form>
-            )}
-          </AnimatePresence>
+              </div>
 
-          {subjects.length === 0 ? (
-            <p className="text-xs sm:text-sm text-slate-500">
-              No subjects yet. Creating a lesson automatically organizes it
-              under your subject, or click &quot;Add Subject&quot; above.
-            </p>
-          ) : (
-            <div className="flex flex-wrap gap-2">
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 mb-1">
+                  Audience / Student Group
+                </label>
+                <select
+                  value={studentGroup}
+                  onChange={(e) =>
+                    setStudentGroup(e.target.value as StudentGroupOption)
+                  }
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                >
+                  {STUDENT_GROUP_OPTIONS.map((grp) => (
+                    <option key={grp} value={grp}>
+                      {grp}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {studentGroup === "Engineering" && (
+                <>
+                  <div>
+                    <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 mb-1">
+                      Semester
+                    </label>
+                    <select
+                      value={semester}
+                      onChange={(e) =>
+                        setSemester(e.target.value as SemesterOption)
+                      }
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                    >
+                      {SEMESTER_OPTIONS.map((sem) => (
+                        <option key={sem} value={sem}>
+                          {sem}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 mb-1">
+                      Branch (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={branch}
+                      onChange={(e) => setBranch(e.target.value)}
+                      placeholder="e.g. CSE / ECE"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center gap-3">
+              <button
+                type="submit"
+                disabled={isCreatingSubject}
+                className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 px-5 py-2.5 text-sm font-semibold text-white cursor-pointer disabled:opacity-60"
+              >
+                {isCreatingSubject ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Creating...</span>
+                  </>
+                ) : (
+                  <span>Create Subject &amp; Code</span>
+                )}
+              </button>
               <button
                 type="button"
-                onClick={() => setSelectedSubjectFilter("ALL")}
-                className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                  selectedSubjectFilter === "ALL"
-                    ? "bg-gradient-to-r from-blue-600 to-violet-600 text-white"
-                    : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-                }`}
+                onClick={() => setShowCreateSubject(false)}
+                className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
               >
-                All ({lessons.length})
+                Cancel
               </button>
-              {subjects.map((subj) => {
-                const active = selectedSubjectFilter === subj.name;
-                return (
-                  <button
-                    key={subj.id}
-                    type="button"
-                    onClick={() => setSelectedSubjectFilter(subj.name)}
-                    className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                      active
-                        ? "bg-gradient-to-r from-blue-600 to-violet-600 text-white"
-                        : "border border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-200"
-                    }`}
-                  >
-                    {subj.name} • {subj.grade_or_semester} ({subj.lessons_count})
-                  </button>
-                );
-              })}
             </div>
-          )}
-        </div>
+          </motion.form>
+        )}
 
         {errorMessage && (
-          <div
-            role="alert"
-            className="flex items-start gap-3 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800"
-          >
-            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
-            <div>
-              <div className="font-semibold">Unable to Load Lessons</div>
-              <p className="text-xs sm:text-sm text-rose-700 mt-0.5">
-                {errorMessage}
-              </p>
+          <div className="rounded-2xl border border-red-200 bg-red-50 p-4 flex items-center justify-between gap-4 text-sm text-red-700">
+            <div className="flex items-center gap-2.5">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{errorMessage}</span>
             </div>
+            <button
+              type="button"
+              onClick={() => void loadData()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Retry</span>
+            </button>
           </div>
         )}
 
+        {/* Subjects & Lessons */}
         {isLoading ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {[0, 1].map((idx) => (
-              <div
-                key={idx}
-                className="rounded-3xl border border-slate-200 bg-white p-6 space-y-4"
-              >
-                <div className="h-5 w-1/3 rounded-md animate-shimmer" />
-                <div className="h-7 w-2/3 rounded-md animate-shimmer" />
-                <div className="h-16 rounded-2xl animate-shimmer" />
-              </div>
-            ))}
+          <div className="rounded-3xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500 flex items-center justify-center gap-2.5">
+            <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
+            <span>Loading your subjects and lessons...</span>
           </div>
-        ) : filteredLessons.length === 0 ? (
-          <div className="rounded-3xl border border-dashed border-slate-300 bg-white/85 p-12 text-center space-y-4">
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-50 to-violet-100 text-indigo-600">
-              <BookOpen className="h-7 w-7" />
+        ) : subjects.length === 0 ? (
+          <div className="rounded-3xl border border-dashed border-slate-300 bg-white p-10 text-center space-y-4">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
+              <Layers className="h-6 w-6" />
             </div>
-            <div className="space-y-1">
-              <h2 className="font-display text-xl font-bold text-slate-900">
-                No Saved Lessons Yet
-              </h2>
-              <p className="mx-auto max-w-md text-sm text-slate-500">
-                Generate a lesson with Gemini AI, review or edit its tabs, and
-                save it to generate a unique joining code for your students.
-              </p>
-            </div>
-            <Link
-              to="/lessons/generate"
-              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 px-5 py-2.5 text-sm font-semibold text-white shadow-md"
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              Create your first Subject to begin
+            </h2>
+            <p className="text-sm text-slate-600 max-w-md mx-auto">
+              Each subject gets a unique 6-character join code that students use
+              to access all lessons you publish inside it.
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowCreateSubject(true)}
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 px-5 py-2.5 text-sm font-semibold text-white cursor-pointer"
             >
               <Plus className="h-4 w-4" />
-              <span>Generate First Lesson</span>
-            </Link>
+              <span>Create First Subject</span>
+            </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {filteredLessons.map((lesson) => {
-              const isBusy = busyLessonId === lesson.id;
-              const isCopied = copiedId === lesson.id;
+          <div className="space-y-5">
+            {subjects.map((subj) => {
+              const subjLessons = lessons.filter(
+                (item) => item.subject_id === subj.id
+              );
+              const isExpanded = expandedSubjectId === subj.id;
+              const isCopied = copiedId === subj.id;
+              const isRegen = busyCodeId === subj.id;
 
               return (
-                <motion.article
-                  key={lesson.id}
-                  initial={{ opacity: 0, y: 12 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  whileHover={{ y: -3 }}
-                  className="rounded-3xl border border-slate-200/90 bg-white p-6 shadow-lg shadow-slate-900/5 flex flex-col justify-between gap-5 transition-shadow hover:shadow-xl"
+                <div
+                  key={subj.id}
+                  className="rounded-3xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-sm space-y-4"
                 >
-                  <div className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-indigo-700">
-                        <span>{lesson.grade_or_semester}</span>
-                        <span>•</span>
-                        <span>{lesson.subject}</span>
+                  <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700">
+                          {subj.student_group}
+                        </span>
+                        {subj.semester && (
+                          <span className="rounded-full bg-violet-50 border border-violet-200 px-2.5 py-0.5 text-[11px] font-semibold text-violet-700">
+                            {subj.semester}
+                          </span>
+                        )}
+                        {subj.engineering_branch && (
+                          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
+                            {subj.engineering_branch}
+                          </span>
+                        )}
                       </div>
-                      <span
-                        className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold border ${
-                          lesson.is_access_enabled
-                            ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                            : "border-slate-200 bg-slate-100 text-slate-600"
-                        }`}
-                      >
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full ${
-                            lesson.is_access_enabled
-                              ? "bg-emerald-500"
-                              : "bg-slate-400"
-                          }`}
-                        />
-                        {lesson.is_access_enabled
-                          ? "Access Active"
-                          : "Access Disabled"}
-                      </span>
-                    </div>
-
-                    <div>
                       <h2 className="font-display text-xl font-bold text-slate-900">
-                        {lesson.topic_name}
+                        {subj.name}
                       </h2>
-                      <p className="mt-1 text-xs text-slate-500">
-                        {lesson.subtopics.join(" • ")}
+                      <p className="text-xs text-slate-500 flex items-center gap-3">
+                        <span className="inline-flex items-center gap-1">
+                          <BookOpen className="h-3.5 w-3.5" />
+                          {subjLessons.length} lessons
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Users className="h-3.5 w-3.5" />
+                          {subj.students_joined_count} students joined
+                        </span>
                       </p>
                     </div>
 
-                    <div className="rounded-2xl border border-indigo-100 bg-gradient-to-r from-blue-50/80 via-indigo-50/50 to-violet-50/80 p-4 flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                          Student Joining Code
-                        </div>
-                        <div className="mt-0.5 font-mono text-2xl font-bold tracking-widest text-slate-900">
-                          {formatAccessCode(lesson.access_code)}
-                        </div>
+                    {/* 6-char Join Code + Actions */}
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-indigo-600">
+                          Subject Code
+                        </span>
+                        <span className="font-mono text-base font-extrabold tracking-widest text-slate-900">
+                          {subj.join_code}
+                        </span>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleCopyCode(lesson.id, lesson.access_code)
-                          }
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3.5 py-2 text-xs font-semibold text-indigo-700 shadow-2xs transition-colors hover:bg-indigo-50 cursor-pointer"
-                        >
-                          {isCopied ? (
-                            <>
-                              <Check className="h-3.5 w-3.5 text-emerald-600" />
-                              <span className="text-emerald-700">Copied</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3.5 w-3.5" />
-                              <span>Copy Code</span>
-                            </>
-                          )}
-                        </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyCode(subj)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        {isCopied ? (
+                          <>
+                            <Check className="h-3.5 w-3.5 text-emerald-600" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3.5 w-3.5" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
 
-                        <button
-                          type="button"
-                          onClick={() => void handleRegenerateCode(lesson.id)}
-                          disabled={isBusy}
-                          title="Generate a new joining code"
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-2xs transition-colors hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
-                        >
-                          <RefreshCw
-                            className={`h-3.5 w-3.5 ${
-                              isBusy ? "animate-spin" : ""
-                            }`}
-                          />
-                          <span>Regenerate</span>
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        disabled={isRegen}
+                        onClick={() => void handleRegenerateCode(subj)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                      >
+                        <RotateCw
+                          className={`h-3.5 w-3.5 ${isRegen ? "animate-spin" : ""}`}
+                        />
+                        <span>Regenerate</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate(
+                            `/lessons/generate?subjectId=${encodeURIComponent(subj.id)}`
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Add Lesson</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedSubjectId(isExpanded ? null : subj.id)
+                        }
+                        className="inline-flex items-center gap-1 rounded-xl bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 cursor-pointer"
+                      >
+                        <span>{isExpanded ? "Hide" : "View Lessons"}</span>
+                        {isExpanded ? (
+                          <ChevronUp className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        )}
+                      </button>
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleToggleAccess(
-                          lesson.id,
-                          !lesson.is_access_enabled
-                        )
-                      }
-                      disabled={isBusy}
-                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer ${
-                        lesson.is_access_enabled
-                          ? "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
-                          : "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
-                      }`}
-                    >
-                      <Power className="h-3.5 w-3.5" />
-                      <span>
-                        {lesson.is_access_enabled
-                          ? "Disable Access"
-                          : "Enable Access"}
-                      </span>
-                    </button>
+                  {isExpanded && (
+                    <div className="border-t border-slate-100 pt-4 space-y-3">
+                      {subjLessons.length === 0 ? (
+                        <p className="text-xs text-slate-500">
+                          No lessons published in this subject yet. Click{" "}
+                          <span className="font-semibold">Add Lesson</span> to
+                          generate one.
+                        </p>
+                      ) : (
+                        subjLessons.map((les) => {
+                          const lesOpen = expandedLessonId === les.id;
+                          const activeLvlData = les.levels[previewLevel];
+                          return (
+                            <div
+                              key={les.id}
+                              className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <h3 className="font-display text-sm sm:text-base font-bold text-slate-900">
+                                    {les.topic_name}
+                                  </h3>
+                                  <p className="text-xs text-slate-500">
+                                    {les.student_group}
+                                    {les.semester ? ` · ${les.semester}` : ""} ·
+                                    Beginner / Intermediate / Advanced (
+                                    {les.levels.Beginner?.questions.length ?? 0}{" "}
+                                    MCQs each)
+                                  </p>
+                                </div>
 
-                    <button
-                      type="button"
-                      onClick={() => void handleOpenStudents(lesson.id)}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 cursor-pointer"
-                    >
-                      <Users className="h-3.5 w-3.5" />
-                      <span>
-                        View Joined Students ({lesson.joined_students_count})
-                      </span>
-                    </button>
-                  </div>
-                </motion.article>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setExpandedLessonId(lesOpen ? null : les.id);
+                                    setPreviewLevel("Beginner");
+                                  }}
+                                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                                >
+                                  {lesOpen ? "Collapse" : "Preview 3 Levels"}
+                                </button>
+                              </div>
+
+                              {lesOpen && activeLvlData && (
+                                <div className="border-t border-slate-200 pt-3 space-y-4">
+                                  <div className="flex flex-wrap gap-2">
+                                    {LEVEL_TABS.map((lvl) => (
+                                      <button
+                                        key={lvl}
+                                        type="button"
+                                        onClick={() => setPreviewLevel(lvl)}
+                                        className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${
+                                          previewLevel === lvl
+                                            ? "bg-indigo-600 text-white"
+                                            : "bg-white border border-slate-200 text-slate-700"
+                                        }`}
+                                      >
+                                        {lvl} (
+                                        {les.levels[lvl]?.questions.length ?? 0}
+                                        )
+                                      </button>
+                                    ))}
+                                  </div>
+
+                                  <div className="rounded-xl bg-white p-4 border border-slate-200">
+                                    <FormattedExplanation
+                                      text={activeLvlData.explanation}
+                                    />
+                                  </div>
+                                  <div className="space-y-2.5">
+                                    {activeLvlData.questions.map((q, qIdx) => (
+                                      <div
+                                        key={q.id}
+                                        className="rounded-xl bg-white border border-slate-200 p-3.5 space-y-2"
+                                      >
+                                        <div className="text-xs sm:text-sm font-semibold text-slate-900">
+                                          {qIdx + 1}. {q.question_text}
+                                        </div>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                          {OPTION_LETTERS.map((letter) => {
+                                            const isRight =
+                                              q.correct_option === letter;
+                                            return (
+                                              <div
+                                                key={letter}
+                                                className={`rounded-lg border px-2.5 py-1.5 text-xs ${
+                                                  isRight
+                                                    ? "border-emerald-300 bg-emerald-50 text-emerald-800 font-semibold"
+                                                    : "border-slate-200 text-slate-700"
+                                                }`}
+                                              >
+                                                <span className="font-bold mr-1">
+                                                  {letter}.
+                                                </span>
+                                                {q.options[letter]}
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>
         )}
       </div>
-
-      {/* Joined Students Modal */}
-      <AnimatePresence>
-        {studentsModal.open && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 backdrop-blur-xs p-4"
-          >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96, y: 8 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 8 }}
-              className="w-full max-w-lg rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl space-y-5"
-            >
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <h3 className="font-display text-lg font-bold text-slate-900">
-                    Joined Students
-                  </h3>
-                  {studentsModal.data && (
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      {studentsModal.data.topic_name} • Code{" "}
-                      <span className="font-mono font-semibold text-indigo-700">
-                        {formatAccessCode(studentsModal.data.access_code)}
-                      </span>
-                    </p>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setStudentsModal({
-                      open: false,
-                      loading: false,
-                      error: null,
-                      data: null,
-                    })
-                  }
-                  aria-label="Close joined students dialog"
-                  className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-
-              {studentsModal.loading && (
-                <div className="flex items-center justify-center gap-2 py-8 text-sm text-slate-600">
-                  <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-                  <span>Loading enrolled students...</span>
-                </div>
-              )}
-
-              {studentsModal.error && (
-                <div className="rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-700">
-                  {studentsModal.error}
-                </div>
-              )}
-
-              {!studentsModal.loading &&
-                studentsModal.data &&
-                studentsModal.data.students.length === 0 && (
-                  <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 p-8 text-center text-sm text-slate-500">
-                    No students have joined this lesson yet. Share the joining
-                    code{" "}
-                    <span className="font-mono font-semibold text-slate-800">
-                      {formatAccessCode(studentsModal.data.access_code)}
-                    </span>{" "}
-                    with your class.
-                  </div>
-                )}
-
-              {!studentsModal.loading &&
-                studentsModal.data &&
-                studentsModal.data.students.length > 0 && (
-                  <ul className="max-h-80 overflow-y-auto divide-y divide-slate-100 rounded-2xl border border-slate-200">
-                    {studentsModal.data.students.map((student) => (
-                      <li
-                        key={student.id}
-                        className="flex items-center justify-between gap-3 px-4 py-3 text-sm"
-                      >
-                        <div>
-                          <div className="font-semibold text-slate-900">
-                            {student.student_name}
-                          </div>
-                          <div className="text-xs text-slate-500">
-                            {student.student_identifier}
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          <div className="text-xs font-semibold text-indigo-700">
-                            {student.progress_percent}% complete
-                          </div>
-                          <div className="text-[11px] text-slate-400">
-                            {new Date(student.joined_at).toLocaleDateString()}
-                          </div>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
     </section>
   );
 }

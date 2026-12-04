@@ -3,16 +3,24 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.api.deps import Settings, get_current_user_claims, get_db, get_settings
+from app.api.deps import (
+    Settings,
+    get_current_user_claims,
+    get_db,
+    get_optional_db,
+    get_settings,
+)
 from app.core.security import create_access_token, hash_password, verify_password
 from app.models.user import Student, Teacher
 from app.schemas.auth import (
     AuthenticatedUser,
     AuthTokenResponse,
+    FirebaseSessionSyncRequest,
     LoginRequest,
     StudentRegisterRequest,
     TeacherRegisterRequest,
 )
+from app.services.firestore_service import get_user_profile, upsert_user_profile
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -205,6 +213,110 @@ def login_student(
     return AuthTokenResponse(access_token=token, user=_student_to_user(student))
 
 
+@router.post(
+    "/firebase/session",
+    response_model=AuthenticatedUser,
+    summary="Verify Firebase ID token and sync user profile in Firestore",
+)
+def sync_firebase_session(
+    payload: FirebaseSessionSyncRequest,
+    claims: dict = Depends(get_current_user_claims),
+    settings: Settings = Depends(get_settings),
+    db: Session | None = Depends(get_optional_db),
+) -> AuthenticatedUser:
+    """Verify the Bearer Firebase ID token and ensure the user's Firestore profile exists."""
+    if claims.get("auth_provider") != "firebase":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This endpoint requires a Firebase ID token.",
+        )
+
+    uid = str(claims["uid"])
+    fb_token = claims.get("firebase_token")
+    if claims.get("profile_exists"):
+        existing_profile = {
+            "role": claims.get("role"),
+            "full_name": claims.get("full_name"),
+            "email": claims.get("email"),
+            "department": claims.get("department"),
+            "roll_number": claims.get("roll_number"),
+        }
+    else:
+        existing_profile = get_user_profile(uid, settings, id_token=fb_token) or {}
+
+    role = existing_profile.get("role") or payload.role
+    if existing_profile.get("role") and existing_profile.get("role") != payload.role:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Account is already registered as {existing_profile['role']}.",
+        )
+
+    email = str(claims.get("email") or payload.email).strip().lower()
+    desired_full_name = existing_profile.get("full_name") or payload.full_name.strip()
+    desired_department = (
+        existing_profile.get("department")
+        if existing_profile.get("department") is not None
+        else (payload.department.strip() if payload.department else None)
+    )
+    desired_roll_number = (
+        existing_profile.get("roll_number")
+        if existing_profile.get("roll_number") is not None
+        else (payload.roll_number.strip() if payload.roll_number else None)
+    )
+
+    needs_upsert = (
+        not claims.get("profile_exists")
+        or not existing_profile.get("role")
+        or not existing_profile.get("full_name")
+        or (existing_profile.get("email") or "").strip().lower() != email
+        or (existing_profile.get("department") is None and desired_department is not None)
+        or (existing_profile.get("roll_number") is None and desired_roll_number is not None)
+    )
+
+    if needs_upsert:
+        saved = upsert_user_profile(
+            uid,
+            {
+                "role": role,
+                "full_name": desired_full_name,
+                "email": email,
+                "department": desired_department,
+                "roll_number": desired_roll_number,
+            },
+            settings,
+            id_token=fb_token,
+        ) or {}
+    else:
+        saved = existing_profile
+
+    resolved_id: int | str = uid
+    if db is not None:
+        if role == "teacher":
+            from app.api.deps import _get_or_create_synced_teacher
+
+            teacher = _get_or_create_synced_teacher(
+                {**saved, "email": email}, db
+            )
+            resolved_id = teacher.id
+        elif role == "student":
+            from app.api.deps import _get_or_create_synced_student
+
+            student = _get_or_create_synced_student(
+                {**saved, "email": email}, db
+            )
+            resolved_id = student.id
+
+    return AuthenticatedUser(
+        id=resolved_id,
+        uid=uid,
+        role=role,
+        full_name=str(saved.get("full_name") or payload.full_name),
+        email=email,
+        department=saved.get("department"),
+        roll_number=saved.get("roll_number"),
+    )
+
+
 @router.get(
     "/me",
     response_model=AuthenticatedUser,
@@ -212,10 +324,48 @@ def login_student(
 )
 def get_current_profile(
     claims: dict = Depends(get_current_user_claims),
-    db: Session = Depends(get_db),
+    db: Session | None = Depends(get_optional_db),
 ) -> AuthenticatedUser:
-    """Return the active user profile verified from the database."""
+    """Return the active user profile verified from Firestore (Firebase) or SQL DB (JWT)."""
+    if claims.get("auth_provider") == "firebase":
+        uid = str(claims["uid"])
+        if not claims.get("profile_exists"):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="User profile not found in Firestore users collection.",
+            )
+        role = claims.get("role")
+        if role not in ("teacher", "student"):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Unsupported user role.",
+            )
+        return AuthenticatedUser(
+            id=uid,
+            uid=uid,
+            role=role,
+            full_name=str(claims.get("full_name") or "User"),
+            email=str(claims.get("email") or ""),
+            department=claims.get("department"),
+            roll_number=claims.get("roll_number"),
+        )
+
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="DATABASE_URL is not configured.",
+        )
+
     role = claims.get("role")
+    sub = str(claims.get("sub") or "")
+    if role == "student" and sub.startswith("cm_stu_"):
+        return AuthenticatedUser(
+            id=sub,
+            role="student",
+            full_name=str(claims.get("name") or "Student"),
+            email=str(claims.get("email") or f"{sub}@student.edumate.local"),
+        )
+
     try:
         user_id = int(claims["sub"])
     except (KeyError, ValueError, TypeError) as exc:

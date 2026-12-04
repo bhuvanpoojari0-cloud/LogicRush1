@@ -1,10 +1,13 @@
 from collections.abc import Callable
+import inspect
 import logging
+import threading
 import time
 from typing import TypeVar
 
 from google import genai
 from google.genai import errors as genai_errors
+from google.genai import types
 
 from app.core.config import Settings
 
@@ -99,6 +102,26 @@ def _format_non_bypass_message(
     return f"Gemini API rejected request on {slot_name} ({status_code or 'error'}): {raw_message}"
 
 
+def _build_default_client(api_key: str) -> genai.Client:
+    """Create a genai.Client without redundant inner SDK retries (handled by GeminiKeyManager)."""
+    client_cls = genai.Client
+    try:
+        sig = inspect.signature(client_cls)
+        if "http_options" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD
+            for p in sig.parameters.values()
+        ):
+            return client_cls(
+                api_key=api_key,
+                http_options=types.HttpOptions(
+                    retry_options=types.HttpRetryOptions(attempts=1)
+                ),
+            )
+    except (TypeError, ValueError):
+        pass
+    return client_cls(api_key=api_key)
+
+
 class GeminiKeyManager:
     """
     Securely manages up to three configured Gemini API keys on the backend.
@@ -120,9 +143,17 @@ class GeminiKeyManager:
         self._max_retries = max(0, settings.GEMINI_MAX_RETRIES_PER_KEY)
         self._backoff_base = max(0.0, settings.GEMINI_BACKOFF_BASE_SECONDS)
         self._sleep = sleep_fn
-        self._client_factory = client_factory or (
-            lambda api_key: genai.Client(api_key=api_key)
-        )
+        self._client_factory = client_factory or _build_default_client
+        self._clients: dict[str, genai.Client] = {}
+        self._clients_lock = threading.Lock()
+
+    def _get_client(self, slot_name: str, api_key: str) -> genai.Client:
+        with self._clients_lock:
+            client = self._clients.get(slot_name)
+            if client is None:
+                client = self._client_factory(api_key)
+                self._clients[slot_name] = client
+            return client
 
     @property
     def configured_slot_names(self) -> list[str]:
@@ -142,7 +173,7 @@ class GeminiKeyManager:
         transient_failures: list[str] = []
 
         for slot_name, api_key in self._slots:
-            client = self._client_factory(api_key)
+            client = self._get_client(slot_name, api_key)
 
             for attempt in range(self._max_retries + 1):
                 try:

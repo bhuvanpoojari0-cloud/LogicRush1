@@ -5,7 +5,6 @@ import {
   BookOpenCheck,
   ChevronLeft,
   ChevronRight,
-  ClipboardCheck,
   GraduationCap,
   Home,
   KeyRound,
@@ -28,12 +27,11 @@ interface NavEntry {
 }
 
 const TEACHER_NAV: NavEntry[] = [
-  { to: "/teacher/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { to: "/lessons/generate", label: "AI Lesson Studio", icon: Sparkles },
-  { to: "/teacher/assessments", label: "Quizzes & Grading", icon: ClipboardCheck },
+  { to: "/teacher/dashboard", label: "My Lessons", icon: LayoutDashboard },
+  { to: "/lessons/generate", label: "Create Lesson & Quiz", icon: Sparkles },
   {
     to: "/teacher/analytics",
-    label: "Analytics",
+    label: "Student Performance",
     icon: BarChart3,
     matchPrefix: true,
   },
@@ -41,8 +39,8 @@ const TEACHER_NAV: NavEntry[] = [
 ];
 
 const STUDENT_NAV: NavEntry[] = [
-  { to: "/student/dashboard", label: "My Dashboard", icon: LayoutDashboard },
-  { to: "/student/join", label: "Join Lesson", icon: KeyRound },
+  { to: "/student/dashboard", label: "My Subjects", icon: LayoutDashboard },
+  { to: "/student/join", label: "Join Subject Code", icon: KeyRound },
 ];
 
 export function WorkspaceLayout() {

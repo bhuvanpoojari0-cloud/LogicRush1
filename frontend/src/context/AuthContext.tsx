@@ -1,3 +1,4 @@
+import { onIdTokenChanged } from "firebase/auth";
 import {
   createContext,
   useCallback,
@@ -6,13 +7,14 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { fetchCurrentUser } from "../api/auth";
+import { fetchCurrentUser, logoutFirebaseUser } from "../api/auth";
 import {
   clearAuthSession,
   getAuthToken,
   getStoredUserJson,
   setAuthSession,
 } from "../api/client";
+import { getFirebaseAuth, isFirebaseConfigured } from "../firebase";
 import type { AuthenticatedUser, AuthTokenResponse } from "../types/auth";
 
 interface AuthContextValue {
@@ -40,34 +42,74 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthenticatedUser | null>(() =>
     parseStoredUser()
   );
-  const [isLoading, setIsLoading] = useState<boolean>(() => Boolean(getAuthToken()));
+  const [isLoading, setIsLoading] = useState<boolean>(
+    () => Boolean(getAuthToken()) && !parseStoredUser()
+  );
 
   useEffect(() => {
     const currentToken = getAuthToken();
+    const hasCachedUser = Boolean(parseStoredUser());
     if (!currentToken) {
       setIsLoading(false);
+    } else {
+      const controller = new AbortController();
+      fetchCurrentUser(controller.signal)
+        .then(async (verifiedUser) => {
+          const activeToken =
+            isFirebaseConfigured() && getFirebaseAuth().currentUser
+              ? await getFirebaseAuth().currentUser!.getIdToken()
+              : currentToken;
+          setUser(verifiedUser);
+          setToken((prev) => (prev === activeToken ? prev : activeToken));
+          setAuthSession(activeToken, JSON.stringify(verifiedUser));
+        })
+        .catch((error: unknown) => {
+          if (error instanceof DOMException && error.name === "AbortError") {
+            return;
+          }
+          const msg = error instanceof Error ? error.message.toLowerCase() : "";
+          const isAuthRejection =
+            msg.includes("401") ||
+            msg.includes("403") ||
+            msg.includes("expired") ||
+            msg.includes("invalid") ||
+            msg.includes("not found") ||
+            msg.includes("deactivated");
+          if (!hasCachedUser || isAuthRejection) {
+            clearAuthSession();
+            setToken(null);
+            setUser(null);
+          }
+        })
+        .finally(() => {
+          setIsLoading(false);
+        });
+
+      if (!isFirebaseConfigured()) {
+        return () => controller.abort();
+      }
+    }
+
+    if (!isFirebaseConfigured()) {
       return;
     }
 
-    const controller = new AbortController();
-    fetchCurrentUser(controller.signal)
-      .then((verifiedUser) => {
-        setUser(verifiedUser);
-        setAuthSession(currentToken, JSON.stringify(verifiedUser));
-      })
-      .catch((error: unknown) => {
-        if (error instanceof DOMException && error.name === "AbortError") {
-          return;
+    const fbAuth = getFirebaseAuth();
+    const unsubscribe = onIdTokenChanged(fbAuth, async (fbUser) => {
+      if (!fbUser) return;
+      try {
+        const freshToken = await fbUser.getIdToken();
+        setToken((prev) => (prev === freshToken ? prev : freshToken));
+        const stored = getStoredUserJson();
+        if (stored) {
+          setAuthSession(freshToken, stored);
         }
-        clearAuthSession();
-        setToken(null);
-        setUser(null);
-      })
-      .finally(() => {
-        setIsLoading(false);
-      });
+      } catch {
+        // Keep current session state on transient token refresh failure
+      }
+    });
 
-    return () => controller.abort();
+    return () => unsubscribe();
   }, []);
 
   const setSession = useCallback((response: AuthTokenResponse) => {
@@ -80,6 +122,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     clearAuthSession();
     setToken(null);
     setUser(null);
+    void logoutFirebaseUser();
   }, []);
 
   return (

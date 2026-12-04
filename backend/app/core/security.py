@@ -29,7 +29,7 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
 
 def create_access_token(
     *,
-    subject_id: int,
+    subject_id: int | str,
     role: UserRole,
     email: str,
     full_name: str,

@@ -52,9 +52,14 @@ class Settings(BaseSettings):
     GEMINI_API_KEY_1: str | None = None
     GEMINI_API_KEY_2: str | None = None
     GEMINI_API_KEY_3: str | None = None
-    GEMINI_MODEL: str = "gemini-2.5-flash"
-    GEMINI_MAX_RETRIES_PER_KEY: int = 2
+    GEMINI_MODEL: str = "gemini-3.1-flash-lite"
+    GEMINI_MAX_RETRIES_PER_KEY: int = 1
     GEMINI_BACKOFF_BASE_SECONDS: float = 0.5
+
+    # Firebase Admin SDK (backend only - never commit service account keys)
+    FIREBASE_PROJECT_ID: str = "logicrush"
+    FIREBASE_SERVICE_ACCOUNT_PATH: str | None = None
+    FIREBASE_SERVICE_ACCOUNT_JSON: str | None = None
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod

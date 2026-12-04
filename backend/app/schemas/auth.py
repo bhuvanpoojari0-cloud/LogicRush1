@@ -65,12 +65,26 @@ class LoginRequest(BaseModel):
 
 
 class AuthenticatedUser(BaseModel):
-    id: int
+    id: int | str
+    uid: str | None = None
     role: Literal["teacher", "student"]
     full_name: str
     email: str
     department: str | None = None
     roll_number: str | None = None
+
+
+class FirebaseSessionSyncRequest(BaseModel):
+    role: Literal["teacher", "student"]
+    full_name: str = Field(..., min_length=1, max_length=120)
+    email: str = Field(..., min_length=5, max_length=160)
+    department: str | None = Field(default=None, max_length=120)
+    roll_number: str | None = Field(default=None, max_length=64)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        return _normalize_email(value)
 
 
 class AuthTokenResponse(BaseModel):
