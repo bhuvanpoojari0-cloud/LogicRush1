@@ -1,4 +1,6 @@
 from collections.abc import Generator
+import os
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import HTTPException, status
 from sqlalchemy import Engine, create_engine, event, inspect, text
@@ -14,13 +16,28 @@ _session_factory: sessionmaker[Session] | None = None
 _schema_initialized = False
 
 
+_UNSUPPORTED_PSYCOPG_QUERY_KEYS = {"supa", "pgbouncer", "connection_limit"}
+
+
 def _normalize_database_url(database_url: str) -> str:
-    """Ensure PostgreSQL URIs use the installed psycopg v3 driver."""
+    """Ensure PostgreSQL URIs use psycopg v3 and strip pooler-only query params."""
     cleaned = database_url.strip()
     if cleaned.startswith("postgres://"):
-        return "postgresql+psycopg://" + cleaned[len("postgres://") :]
-    if cleaned.startswith("postgresql://"):
-        return "postgresql+psycopg://" + cleaned[len("postgresql://") :]
+        cleaned = "postgresql+psycopg://" + cleaned[len("postgres://") :]
+    elif cleaned.startswith("postgresql://"):
+        cleaned = "postgresql+psycopg://" + cleaned[len("postgresql://") :]
+
+    if cleaned.startswith("postgresql+psycopg://"):
+        parts = urlsplit(cleaned)
+        if parts.query:
+            filtered = [
+                (k, v)
+                for k, v in parse_qsl(parts.query, keep_blank_values=True)
+                if k.lower() not in _UNSUPPORTED_PSYCOPG_QUERY_KEYS
+            ]
+            cleaned = urlunsplit(
+                (parts.scheme, parts.netloc, parts.path, urlencode(filtered), parts.fragment)
+            )
     return cleaned
 
 
@@ -202,11 +219,14 @@ def get_db() -> Generator[Session, None, None]:
     try:
         session = get_session_factory()()
     except RuntimeError as exc:
+        hint = (
+            "Add DATABASE_URL (or connect Supabase / Postgres via POSTGRES_URL) in Vercel Project Settings -> Environment Variables and redeploy."
+            if os.environ.get("VERCEL")
+            else "Configure DATABASE_URL in backend/.env to use PostgreSQL."
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=(
-                f"{exc} Configure DATABASE_URL in backend/.env to use PostgreSQL."
-            ),
+            detail=f"{exc} {hint}",
         ) from exc
     except SQLAlchemyError as exc:
         raise HTTPException(

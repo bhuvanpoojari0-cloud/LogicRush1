@@ -1,8 +1,9 @@
 from functools import lru_cache
+import os
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -67,6 +68,32 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [origin.strip() for origin in value.split(",") if origin.strip()]
         return value
+
+    @model_validator(mode="after")
+    def resolve_hosting_defaults(self) -> "Settings":
+        # Support Vercel Postgres / Supabase integration env vars when DATABASE_URL is unset
+        if not (self.DATABASE_URL and self.DATABASE_URL.strip()):
+            for env_name in (
+                "POSTGRES_URL",
+                "POSTGRES_PRISMA_URL",
+                "POSTGRES_URL_NON_POOLING",
+                "SUPABASE_DB_URL",
+                "SUPABASE_DATABASE_URL",
+            ):
+                candidate = (os.environ.get(env_name) or "").strip()
+                if candidate:
+                    self.DATABASE_URL = candidate
+                    break
+
+        # Include Vercel-assigned deployment URLs in CORS automatically
+        for vercel_var in ("VERCEL_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
+            host = (os.environ.get(vercel_var) or "").strip()
+            if host:
+                origin = host if host.startswith("http") else f"https://{host}"
+                if origin not in self.CORS_ORIGINS:
+                    self.CORS_ORIGINS.append(origin)
+
+        return self
 
     def configured_gemini_key_slots(self) -> list[tuple[str, str]]:
         """Return ordered (env_var_name, secret_value) pairs for configured keys."""
