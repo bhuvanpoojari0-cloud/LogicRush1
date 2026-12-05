@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import threading
 import time
 from typing import Any
@@ -26,16 +27,97 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.core.config import BACKEND_DIR, Settings, get_settings
 
 _FIREBASE_APP_NAME = "edumate-ai"
+_FIREBASE_CERTS_URL = (
+    "https://www.googleapis.com/robot/v1/metadata/x509/"
+    "securetoken@system.gserviceaccount.com"
+)
 _HTTP_SESSION = http_requests.Session()
 _HTTP_ADAPTER = HTTPAdapter(pool_connections=16, pool_maxsize=32)
 _HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
 _HTTP_SESSION.mount("http://", _HTTP_ADAPTER)
-_GOOGLE_REQUEST = google_requests.Request(session=_HTTP_SESSION)
 
 _TOKEN_CACHE_TTL_SECONDS = 300.0
 _TOKEN_CACHE_MAX_ENTRIES = 512
 _TOKEN_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _TOKEN_CACHE_LOCK = threading.Lock()
+_TOKEN_INFLIGHT_LOCK = threading.Lock()
+_TOKEN_INFLIGHT: dict[str, threading.Event] = {}
+
+
+class _CachedCertsGoogleRequest(google_requests.Request):
+    """Caches Google public cert GET responses in memory per Cache-Control."""
+
+    def __init__(self, session: http_requests.Session) -> None:
+        super().__init__(session=session)
+        self._certs_lock = threading.Lock()
+        self._certs_cache: dict[str, tuple[float, Any]] = {}
+
+    @staticmethod
+    def _parse_max_age(headers: Any) -> float:
+        raw = ""
+        if headers is not None:
+            raw = str(headers.get("cache-control") or headers.get("Cache-Control") or "")
+        match = re.search(r"max-age=(\d+)", raw, flags=re.IGNORECASE)
+        if not match:
+            return 3600.0
+        return float(max(60, min(int(match.group(1)), 21600)))
+
+    def invalidate(self, url: str | None = None) -> None:
+        with self._certs_lock:
+            if url is None:
+                self._certs_cache.clear()
+            else:
+                self._certs_cache.pop(url, None)
+
+    def __call__(
+        self,
+        url,
+        method="GET",
+        body=None,
+        headers=None,
+        timeout=5,
+        **kwargs,
+    ):
+        if method.upper() == "GET" and url == _FIREBASE_CERTS_URL:
+            now = time.time()
+            with self._certs_lock:
+                entry = self._certs_cache.get(url)
+                if entry is not None and entry[0] > now:
+                    return entry[1]
+
+            response = super().__call__(
+                url,
+                method=method,
+                body=body,
+                headers=headers,
+                timeout=timeout,
+                **kwargs,
+            )
+            if getattr(response, "status", None) == 200:
+                ttl = self._parse_max_age(getattr(response, "headers", None))
+                with self._certs_lock:
+                    self._certs_cache[url] = (time.time() + ttl, response)
+            return response
+
+        return super().__call__(
+            url,
+            method=method,
+            body=body,
+            headers=headers,
+            timeout=timeout,
+            **kwargs,
+        )
+
+
+_GOOGLE_REQUEST = _CachedCertsGoogleRequest(session=_HTTP_SESSION)
+
+
+def warm_firebase_auth_resources() -> None:
+    """Pre-fetch Google Firebase public certs so the first login verifies immediately."""
+    try:
+        _GOOGLE_REQUEST(_FIREBASE_CERTS_URL, method="GET", timeout=5)
+    except Exception:
+        pass
 
 
 def _resolve_service_account_path(settings: Settings) -> Path | None:
@@ -163,26 +245,57 @@ def verify_firebase_id_token(
     if cached is not None:
         return cached
 
-    app = get_firebase_admin_app(active_settings)
-    if app is not None:
-        claims = fb_auth.verify_id_token(id_token, app=app)
+    # Deduplicate concurrent verifications of the exact same fresh token
+    is_leader = False
+    with _TOKEN_INFLIGHT_LOCK:
+        event = _TOKEN_INFLIGHT.get(cache_key)
+        if event is None:
+            event = threading.Event()
+            _TOKEN_INFLIGHT[cache_key] = event
+            is_leader = True
+
+    if not is_leader:
+        event.wait(timeout=5.0)
+        cached = _get_cached_token_claims(cache_key)
+        if cached is not None:
+            return cached
+
+    try:
+        app = get_firebase_admin_app(active_settings)
+        if app is not None:
+            claims = fb_auth.verify_id_token(id_token, app=app)
+            claims.setdefault("uid", claims.get("user_id") or claims.get("sub"))
+            _set_cached_token_claims(cache_key, claims)
+            return claims
+
+        if not project_id:
+            raise RuntimeError(
+                "FIREBASE_PROJECT_ID is not configured in backend/.env."
+            )
+
+        try:
+            claims = google_id_token.verify_firebase_token(
+                id_token,
+                _GOOGLE_REQUEST,
+                audience=project_id,
+            )
+        except Exception:
+            # Retry once with fresh Google public certs in case keys rotated
+            _GOOGLE_REQUEST.invalidate(_FIREBASE_CERTS_URL)
+            claims = google_id_token.verify_firebase_token(
+                id_token,
+                _GOOGLE_REQUEST,
+                audience=project_id,
+            )
         claims.setdefault("uid", claims.get("user_id") or claims.get("sub"))
         _set_cached_token_claims(cache_key, claims)
         return claims
-
-    if not project_id:
-        raise RuntimeError(
-            "FIREBASE_PROJECT_ID is not configured in backend/.env."
-        )
-
-    claims = google_id_token.verify_firebase_token(
-        id_token,
-        _GOOGLE_REQUEST,
-        audience=project_id,
-    )
-    claims.setdefault("uid", claims.get("user_id") or claims.get("sub"))
-    _set_cached_token_claims(cache_key, claims)
-    return claims
+    finally:
+        if is_leader:
+            with _TOKEN_INFLIGHT_LOCK:
+                finished = _TOKEN_INFLIGHT.pop(cache_key, None)
+                if finished is not None:
+                    finished.set()
 
 
 def _is_likely_firebase_token(token: str, settings: Settings) -> bool:

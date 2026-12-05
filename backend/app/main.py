@@ -1,3 +1,5 @@
+import threading
+
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -5,7 +7,10 @@ from fastapi.responses import JSONResponse
 from app.api.v1.health import health_check
 from app.api.v1.router import api_router
 from app.core.config import get_settings
-from app.core.firebase_admin import FirebaseAuthMiddleware
+from app.core.firebase_admin import (
+    FirebaseAuthMiddleware,
+    warm_firebase_auth_resources,
+)
 from app.schemas.health import HealthResponse
 
 
@@ -58,6 +63,8 @@ def create_application() -> FastAPI:
     def root_health_check() -> HealthResponse:
         """Top-level health-check endpoint for load balancers and quick checks."""
         return health_check(settings=settings)
+
+    threading.Thread(target=warm_firebase_auth_resources, daemon=True).start()
 
     return application
 

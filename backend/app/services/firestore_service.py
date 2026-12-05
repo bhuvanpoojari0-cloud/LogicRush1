@@ -22,6 +22,8 @@ _PROFILE_CACHE_TTL_SECONDS = 180.0
 _PROFILE_CACHE_MAX_ENTRIES = 512
 _PROFILE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _PROFILE_CACHE_LOCK = threading.Lock()
+_PROFILE_INFLIGHT_LOCK = threading.Lock()
+_PROFILE_INFLIGHT: dict[str, threading.Event] = {}
 
 
 def _get_cached_profile(cache_key: str) -> dict[str, Any] | None:
@@ -127,7 +129,7 @@ def _rest_get_doc(
         res = _FIRESTORE_SESSION.get(
             _firestore_doc_url(project_id, collection, doc_id),
             headers={"Authorization": f"Bearer {id_token}"},
-            timeout=5,
+            timeout=3,
         )
     except http_requests.RequestException:
         return None
@@ -155,7 +157,7 @@ def _rest_upsert_doc(
             params=params,
             json=body,
             headers={"Authorization": f"Bearer {id_token}"},
-            timeout=5,
+            timeout=3,
         )
     except http_requests.RequestException:
         return None
@@ -235,23 +237,44 @@ def get_user_profile(
     if cached is not None:
         return cached
 
-    db = get_firestore_client(active_settings)
-    if db is not None:
-        snap = db.collection("users").document(uid).get()
-        if not snap.exists:
-            return None
-        data = snap.to_dict() or {}
-        data.setdefault("uid", uid)
-        _set_cached_profile(cache_key, data)
-        return dict(data)
+    is_leader = False
+    with _PROFILE_INFLIGHT_LOCK:
+        event = _PROFILE_INFLIGHT.get(cache_key)
+        if event is None:
+            event = threading.Event()
+            _PROFILE_INFLIGHT[cache_key] = event
+            is_leader = True
 
-    if id_token:
-        parsed = _rest_get_doc("users", uid, id_token, active_settings)
-        if parsed is not None:
-            parsed.setdefault("uid", uid)
-            _set_cached_profile(cache_key, parsed)
-            return dict(parsed)
-    return None
+    if not is_leader:
+        event.wait(timeout=3.5)
+        cached = _get_cached_profile(cache_key)
+        if cached is not None:
+            return cached
+
+    try:
+        db = get_firestore_client(active_settings)
+        if db is not None:
+            snap = db.collection("users").document(uid).get()
+            if not snap.exists:
+                return None
+            data = snap.to_dict() or {}
+            data.setdefault("uid", uid)
+            _set_cached_profile(cache_key, data)
+            return dict(data)
+
+        if id_token:
+            parsed = _rest_get_doc("users", uid, id_token, active_settings)
+            if parsed is not None:
+                parsed.setdefault("uid", uid)
+                _set_cached_profile(cache_key, parsed)
+                return dict(parsed)
+        return None
+    finally:
+        if is_leader:
+            with _PROFILE_INFLIGHT_LOCK:
+                finished = _PROFILE_INFLIGHT.pop(cache_key, None)
+                if finished is not None:
+                    finished.set()
 
 
 def upsert_user_profile(

@@ -7,6 +7,7 @@ import {
 } from "firebase/auth";
 import { doc, getDoc, serverTimestamp, setDoc } from "firebase/firestore";
 import {
+  firebaseConfig,
   getFirebaseAuth,
   getFirebaseDb,
   isFirebaseConfigured,
@@ -53,6 +54,161 @@ function formatFirebaseError(error: unknown, fallback: string): Error {
   }
 }
 
+interface FirestoreUserRecord {
+  uid?: string;
+  role?: UserRole;
+  full_name?: string;
+  email?: string;
+  department?: string | null;
+  roll_number?: string | null;
+  is_active?: boolean;
+}
+
+function decodeFirestoreRestValue(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  if ("stringValue" in obj) return obj.stringValue;
+  if ("booleanValue" in obj) return obj.booleanValue;
+  if ("integerValue" in obj) return Number(obj.integerValue);
+  if ("doubleValue" in obj) return Number(obj.doubleValue);
+  if ("nullValue" in obj) return null;
+  if ("timestampValue" in obj) return obj.timestampValue;
+  return null;
+}
+
+function encodeFirestoreRestValue(value: unknown): Record<string, unknown> {
+  if (value === null || value === undefined) return { nullValue: null };
+  if (typeof value === "boolean") return { booleanValue: value };
+  if (typeof value === "number") {
+    return Number.isInteger(value)
+      ? { integerValue: String(value) }
+      : { doubleValue: value };
+  }
+  return { stringValue: String(value) };
+}
+
+function parseFirestoreRestDoc(payload: unknown): FirestoreUserRecord {
+  if (!payload || typeof payload !== "object") return {};
+  const fields = (payload as { fields?: Record<string, unknown> }).fields;
+  if (!fields || typeof fields !== "object") return {};
+  const parsed: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(fields)) {
+    parsed[key] = decodeFirestoreRestValue(val);
+  }
+  return parsed as FirestoreUserRecord;
+}
+
+async function fetchFirestoreUserProfileFast(
+  uid: string,
+  idToken: string
+): Promise<FirestoreUserRecord | null> {
+  const projectId = (firebaseConfig.projectId || "").trim();
+  if (projectId && idToken) {
+    try {
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/users/${encodeURIComponent(uid)}`;
+      const signal =
+        typeof AbortSignal !== "undefined" && "timeout" in AbortSignal
+          ? AbortSignal.timeout(3000)
+          : undefined;
+      const res = await fetch(url, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${idToken}` },
+        signal,
+      });
+      if (res.status === 404) {
+        return null;
+      }
+      if (res.status === 403) {
+        throw formatFirebaseError(
+          { code: "permission-denied" },
+          "Unable to read user profile from Firestore."
+        );
+      }
+      if (res.ok) {
+        return parseFirestoreRestDoc(await res.json());
+      }
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message.includes("Firestore permission denied")
+      ) {
+        throw error;
+      }
+      // Fall back to Firestore Web SDK on transient REST timeout/network issue
+    }
+  }
+
+  const fbDb = getFirebaseDb();
+  const snap = await getDoc(doc(fbDb, "users", uid));
+  return snap.exists() ? (snap.data() as FirestoreUserRecord) : null;
+}
+
+async function saveFirestoreUserProfileFast(
+  uid: string,
+  idToken: string,
+  profileDoc: Record<string, unknown>
+): Promise<void> {
+  const projectId = (firebaseConfig.projectId || "").trim();
+  if (projectId && idToken) {
+    try {
+      const nowIso = new Date().toISOString();
+      const restFields: Record<string, unknown> = {};
+      const params = new URLSearchParams();
+      for (const [key, val] of Object.entries(profileDoc)) {
+        if (val === undefined) continue;
+        restFields[key] = encodeFirestoreRestValue(val);
+        params.append("updateMask.fieldPaths", key);
+      }
+      restFields.created_at = { timestampValue: nowIso };
+      restFields.updated_at = { timestampValue: nowIso };
+      params.append("updateMask.fieldPaths", "created_at");
+      params.append("updateMask.fieldPaths", "updated_at");
+
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/users/${encodeURIComponent(uid)}?${params.toString()}`;
+      const signal =
+        typeof AbortSignal !== "undefined" && "timeout" in AbortSignal
+          ? AbortSignal.timeout(3000)
+          : undefined;
+      const res = await fetch(url, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ fields: restFields }),
+        signal,
+      });
+      if (res.status === 403) {
+        throw { code: "permission-denied" };
+      }
+      if (res.ok) {
+        return;
+      }
+    } catch (error) {
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        (error as { code?: unknown }).code === "permission-denied"
+      ) {
+        throw error;
+      }
+      // Fall back to Firestore Web SDK if REST patch encounters a transient error
+    }
+  }
+
+  const fbDb = getFirebaseDb();
+  await setDoc(
+    doc(fbDb, "users", uid),
+    {
+      ...profileDoc,
+      created_at: serverTimestamp(),
+      updated_at: serverTimestamp(),
+    },
+    { merge: true }
+  );
+}
+
 async function syncFirebaseSessionWithBackend(
   idToken: string,
   profile: AuthenticatedUser
@@ -60,10 +216,11 @@ async function syncFirebaseSessionWithBackend(
   try {
     const signal =
       typeof AbortSignal !== "undefined" && "timeout" in AbortSignal
-        ? AbortSignal.timeout(3000)
+        ? AbortSignal.timeout(4000)
         : undefined;
     const res = await apiFetch("/api/v1/auth/firebase/session", {
       method: "POST",
+      keepalive: true,
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${idToken}`,
@@ -97,7 +254,6 @@ async function registerWithFirebase(
   }
 ): Promise<AuthTokenResponse> {
   const fbAuth = getFirebaseAuth();
-  const fbDb = getFirebaseDb();
   const email = input.email.trim().toLowerCase();
   const fullName = input.full_name.trim();
 
@@ -112,17 +268,15 @@ async function registerWithFirebase(
     throw formatFirebaseError(error, `${role} registration failed.`);
   }
 
-  try {
-    await updateProfile(credential.user, { displayName: fullName });
+  const idToken = await credential.user.getIdToken();
 
+  try {
     const profileDoc: Record<string, unknown> = {
       uid: credential.user.uid,
       role,
       full_name: fullName,
       email,
       is_active: true,
-      created_at: serverTimestamp(),
-      updated_at: serverTimestamp(),
     };
     if (role === "teacher") {
       profileDoc.department = input.department?.trim() || null;
@@ -130,9 +284,10 @@ async function registerWithFirebase(
       profileDoc.roll_number = input.roll_number?.trim() || null;
     }
 
-    await setDoc(doc(fbDb, "users", credential.user.uid), profileDoc, {
-      merge: true,
-    });
+    await Promise.all([
+      updateProfile(credential.user, { displayName: fullName }),
+      saveFirestoreUserProfileFast(credential.user.uid, idToken, profileDoc),
+    ]);
   } catch (error) {
     // Roll back Auth account creation if writing the Firestore profile fails
     await deleteUser(credential.user).catch(() => {});
@@ -142,7 +297,6 @@ async function registerWithFirebase(
     );
   }
 
-  const idToken = await credential.user.getIdToken();
   const baseUser: AuthenticatedUser = {
     id: credential.user.uid,
     uid: credential.user.uid,
@@ -152,12 +306,12 @@ async function registerWithFirebase(
     department: role === "teacher" ? input.department?.trim() || null : null,
     roll_number: role === "student" ? input.roll_number?.trim() || null : null,
   };
-  const syncedUser = await syncFirebaseSessionWithBackend(idToken, baseUser);
+  void syncFirebaseSessionWithBackend(idToken, baseUser);
 
   return {
     access_token: idToken,
     token_type: "bearer",
-    user: syncedUser,
+    user: baseUser,
   };
 }
 
@@ -166,7 +320,6 @@ async function loginWithFirebase(
   payload: LoginPayload
 ): Promise<AuthTokenResponse> {
   const fbAuth = getFirebaseAuth();
-  const fbDb = getFirebaseDb();
   const email = payload.email.trim().toLowerCase();
 
   let credential;
@@ -180,13 +333,11 @@ async function loginWithFirebase(
     throw formatFirebaseError(error, "Invalid email or password.");
   }
 
-  let snap;
-  let idToken: string;
+  const idToken = await credential.user.getIdToken();
+
+  let data: FirestoreUserRecord | null;
   try {
-    [snap, idToken] = await Promise.all([
-      getDoc(doc(fbDb, "users", credential.user.uid)),
-      credential.user.getIdToken(),
-    ]);
+    data = await fetchFirestoreUserProfileFast(credential.user.uid, idToken);
   } catch (error) {
     await signOut(fbAuth).catch(() => {});
     throw formatFirebaseError(
@@ -195,21 +346,12 @@ async function loginWithFirebase(
     );
   }
 
-  if (!snap.exists()) {
+  if (!data) {
     await signOut(fbAuth).catch(() => {});
     throw new Error(
       "User profile not found in Firestore (users collection). Please register first."
     );
   }
-
-  const data = snap.data() as {
-    role?: UserRole;
-    full_name?: string;
-    email?: string;
-    department?: string | null;
-    roll_number?: string | null;
-    is_active?: boolean;
-  };
 
   if (data.is_active === false) {
     await signOut(fbAuth).catch(() => {});
@@ -235,12 +377,12 @@ async function loginWithFirebase(
     department: data.department ?? null,
     roll_number: data.roll_number ?? null,
   };
-  const syncedUser = await syncFirebaseSessionWithBackend(idToken, profile);
+  void syncFirebaseSessionWithBackend(idToken, profile);
 
   return {
     access_token: idToken,
     token_type: "bearer",
-    user: syncedUser,
+    user: profile,
   };
 }
 
@@ -349,18 +491,13 @@ export async function fetchCurrentUser(
         }
       }
 
-      const fbDb = getFirebaseDb();
-      const snap = await getDoc(doc(fbDb, "users", fbAuth.currentUser.uid));
-      if (!snap.exists()) {
+      const data = await fetchFirestoreUserProfileFast(
+        fbAuth.currentUser.uid,
+        idToken
+      );
+      if (!data || !data.role) {
         throw new Error("User profile not found in Firestore.");
       }
-      const data = snap.data() as {
-        role: UserRole;
-        full_name?: string;
-        email?: string;
-        department?: string | null;
-        roll_number?: string | null;
-      };
       const profile: AuthenticatedUser = {
         id: fbAuth.currentUser.uid,
         uid: fbAuth.currentUser.uid,
@@ -374,7 +511,8 @@ export async function fetchCurrentUser(
         department: data.department ?? null,
         roll_number: data.roll_number ?? null,
       };
-      return syncFirebaseSessionWithBackend(idToken, profile);
+      void syncFirebaseSessionWithBackend(idToken, profile);
+      return profile;
     }
   }
 

@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
-from app.core.security import decode_access_token, hash_password
+from app.core.security import decode_access_token
 from app.db.session import get_db, get_optional_db
 from app.models.user import Student, Teacher
 from app.services.firestore_service import get_user_profile
@@ -135,7 +135,7 @@ def _get_or_create_synced_teacher(claims: dict, db: Session) -> Teacher:
         teacher = Teacher(
             full_name=str(claims.get("full_name") or email.split("@")[0]),
             email=email,
-            password_hash=hash_password(secrets.token_urlsafe(32)),
+            password_hash=f"!firebase:{secrets.token_hex(16)}",
             department=claims.get("department"),
         )
         db.add(teacher)
@@ -161,7 +161,7 @@ def _get_or_create_synced_student(claims: dict, db: Session) -> Student:
         student = Student(
             full_name=str(claims.get("full_name") or email.split("@")[0]),
             email=email,
-            password_hash=hash_password(secrets.token_urlsafe(32)),
+            password_hash=f"!firebase:{secrets.token_hex(16)}",
             roll_number=claims.get("roll_number"),
         )
         db.add(student)
