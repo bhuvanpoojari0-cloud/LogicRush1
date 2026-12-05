@@ -45,6 +45,10 @@ function formatFirebaseError(error: unknown, fallback: string): Error {
       );
     case "auth/too-many-requests":
       return new Error("Too many attempts. Please wait a moment and try again.");
+    case "auth/network-request-failed":
+      return new Error(
+        "Unable to reach Firebase Authentication. Check your internet connection (or disable VPN/ad-blockers blocking googleapis.com) and try again."
+      );
     case "permission-denied":
       return new Error(
         "Firestore permission denied while saving profile in users collection. Deploy firestore.rules or enable Firestore in Firebase Console."
@@ -330,7 +334,24 @@ async function loginWithFirebase(
       payload.password
     );
   } catch (error) {
-    throw formatFirebaseError(error, "Invalid email or password.");
+    const code =
+      typeof error === "object" && error !== null && "code" in error
+        ? String((error as { code?: unknown }).code)
+        : "";
+    if (code === "auth/network-request-failed") {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      try {
+        credential = await signInWithEmailAndPassword(
+          fbAuth,
+          email,
+          payload.password
+        );
+      } catch (retryError) {
+        throw formatFirebaseError(retryError, "Invalid email or password.");
+      }
+    } else {
+      throw formatFirebaseError(error, "Invalid email or password.");
+    }
   }
 
   const idToken = await credential.user.getIdToken();
