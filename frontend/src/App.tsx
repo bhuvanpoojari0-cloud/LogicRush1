@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { MotionConfig } from "framer-motion";
+import { SpeedInsights } from "@vercel/speed-insights/react";
 import {
   BrowserRouter,
   Navigate,
@@ -51,6 +52,7 @@ export function App() {
         <ToastProvider>
           <BrowserRouter>
             <ScrollHandler />
+            <SpeedInsights />
             <Routes>
               {/* Public Landing & Portal Selection */}
               <Route element={<MarketingLayout />}>
