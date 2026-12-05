@@ -12,6 +12,7 @@ import { MarketingLayout } from "./components/layout/MarketingLayout";
 import { WorkspaceLayout } from "./components/layout/WorkspaceLayout";
 import { ToastProvider } from "./components/ui/ToastProvider";
 import { AuthProvider } from "./context/AuthContext";
+import { AssistantPage } from "./pages/AssistantPage";
 import { ConfigStatusPage } from "./pages/ConfigStatusPage";
 import { LandingPage } from "./pages/LandingPage";
 import { LessonGeneratorPage } from "./pages/LessonGeneratorPage";
@@ -90,6 +91,7 @@ export function App() {
                   path="/teacher/analytics/students/:studentIdentifier"
                   element={<StudentDetailAnalyticsPage />}
                 />
+                <Route path="/teacher/assistant" element={<AssistantPage />} />
               </Route>
 
               {/* Protected Student Workspace */}
@@ -108,6 +110,7 @@ export function App() {
                   path="/student/join"
                   element={<StudentJoinLessonPage />}
                 />
+                <Route path="/student/assistant" element={<AssistantPage />} />
               </Route>
 
               <Route path="*" element={<Navigate to="/" replace />} />

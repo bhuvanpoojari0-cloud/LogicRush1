@@ -6,6 +6,7 @@ import {
   ArrowRight,
   Award,
   BookOpen,
+  Bot,
   CheckCircle2,
   KeyRound,
   Layers,
@@ -15,7 +16,7 @@ import {
   Sparkles,
   XCircle,
 } from "lucide-react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   checkCmSingleAnswer,
   getStudentLessonDetail,
@@ -389,20 +390,34 @@ export function StudentDashboardPage() {
             </h1>
           </div>
 
-          {step !== "subjects" && (
-            <button
-              type="button"
-              onClick={() =>
-                setStep(step === "lessons" ? "subjects" : "lessons")
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Link
+              to={
+                subjectDetail
+                  ? `/student/assistant?subject=${encodeURIComponent(subjectDetail.subject.name)}`
+                  : "/student/assistant"
               }
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-md shadow-indigo-500/20 hover:shadow-lg transition-all"
             >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span>
-                {step === "lessons" ? "All Joined Subjects" : "Back to Lessons"}
-              </span>
-            </button>
-          )}
+              <Bot className="h-4 w-4" />
+              <span>AI Assistant</span>
+            </Link>
+
+            {step !== "subjects" && (
+              <button
+                type="button"
+                onClick={() =>
+                  setStep(step === "lessons" ? "subjects" : "lessons")
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>
+                  {step === "lessons" ? "All Joined Subjects" : "Back to Lessons"}
+                </span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Step Progress Strip */}

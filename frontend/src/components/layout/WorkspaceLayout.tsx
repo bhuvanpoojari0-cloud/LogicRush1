@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   BarChart3,
   BookOpenCheck,
+  Bot,
   ChevronLeft,
   ChevronRight,
   GraduationCap,
@@ -35,12 +36,14 @@ const TEACHER_NAV: NavEntry[] = [
     icon: BarChart3,
     matchPrefix: true,
   },
+  { to: "/teacher/assistant", label: "AI Teaching Assistant", icon: Bot },
   { to: "/config-status", label: "AI Config Status", icon: ShieldCheck },
 ];
 
 const STUDENT_NAV: NavEntry[] = [
   { to: "/student/dashboard", label: "My Subjects", icon: LayoutDashboard },
   { to: "/student/join", label: "Join Subject Code", icon: KeyRound },
+  { to: "/student/assistant", label: "AI Assistant", icon: Bot },
 ];
 
 export function WorkspaceLayout() {

@@ -827,6 +827,141 @@ def regenerate_classmind_question_with_gemini(
     return out.question, model_name
 
 
+STUDENT_CHAT_SYSTEM_INSTRUCTION = (
+    "You are EduMate AI Assistant, a friendly, accurate, and encouraging AI tutor for students. "
+    "Support academic Q&A, simple English explanations of difficult concepts, step-by-step problem solving, "
+    "concise short notes, summarizing lengthy educational text, generating multiple-choice questions (with answers and brief explanations), "
+    "creating practice questions with worked answers, explaining programming concepts and code clearly with examples, "
+    "exam preparation strategies, and subject-wise study help. "
+    "Format responses cleanly using Markdown headings (##, ###), bullet points (- ), numbered steps (1., 2.), bold key terms (**term**), "
+    "and fenced code blocks (```language) for code. Never fabricate citations or leave answers incomplete."
+)
+
+TEACHER_CHAT_SYSTEM_INSTRUCTION = (
+    "You are EduMate AI Teaching Assistant, an expert curriculum designer and instructional coach for educators. "
+    "Help teachers generate clear classroom-ready lesson explanations, multiple-choice questions (4 options A-D with correct answers and brief explanations), "
+    "structured teaching notes, concise topic summaries, engaging interactive classroom activities, and complete question papers or practice exercises with answer keys and mark breakdowns. "
+    "Format responses cleanly using Markdown headings (##, ###), bullet points (- ), numbered steps (1., 2.), bold key terms (**term**), "
+    "and fenced code blocks (```language) when writing code or syntax examples."
+)
+
+
+def _call_gemini_text(
+    *,
+    settings: Settings,
+    prompt: str,
+    system_instruction: str,
+    temperature: float = 0.45,
+    key_manager: GeminiKeyManager | None = None,
+) -> tuple[str, str]:
+    """Call Gemini for rich markdown text replies with controlled fallback."""
+    primary_model = settings.GEMINI_MODEL.strip() or DEFAULT_GEMINI_MODEL
+    manager = key_manager or GeminiKeyManager(settings)
+    backoff_delay = min(0.5, max(0.0, settings.GEMINI_BACKOFF_BASE_SECONDS))
+    candidate_models = [primary_model] + [
+        m for m in FALLBACK_GEMINI_MODELS if m != primary_model
+    ]
+
+    last_generation_error: GeminiGenerationError | None = None
+    last_service_error: GeminiServiceError | None = None
+
+    for model_idx, model_name in enumerate(candidate_models):
+        is_primary = model_idx == 0
+        attempts = 2 if is_primary else 1
+
+        for attempt in range(attempts):
+            def _call(client: genai.Client):
+                return client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        temperature=temperature,
+                        max_output_tokens=4096,
+                    ),
+                )
+
+            try:
+                response, _used_slot = manager.execute_with_fallback(_call)
+                text = (_extract_raw_text(response) or "").strip()
+                if text:
+                    return text, model_name
+
+                logger.warning(
+                    "Gemini returned empty chat text for model=%s (%s).",
+                    model_name,
+                    _describe_empty_response(response),
+                )
+                last_generation_error = GeminiGenerationError(
+                    "EduMate AI Assistant received an empty response. Please try again."
+                )
+            except GeminiQuotaOrPolicyError as exc:
+                msg_lower = str(exc).lower()
+                if not is_primary and ("404" in msg_lower or "not_found" in msg_lower):
+                    break
+                raise
+            except GeminiServiceError as exc:
+                logger.warning("Gemini chat service error on model=%s: %s", model_name, exc)
+                last_service_error = exc
+                break
+
+            if backoff_delay > 0 and (attempt + 1 < attempts or model_idx + 1 < len(candidate_models)):
+                time.sleep(backoff_delay)
+
+    if last_generation_error is not None:
+        raise last_generation_error
+    if last_service_error is not None:
+        raise last_service_error
+    raise GeminiGenerationError(
+        "EduMate AI Assistant received an empty response. Please try again."
+    )
+
+
+def generate_chat_assistant_reply(
+    *,
+    user_role: str,
+    user_name: str,
+    message: str,
+    subject: str | None = None,
+    mode: str | None = None,
+    history: list[tuple[str, str]] | None = None,
+    settings: Settings,
+    key_manager: GeminiKeyManager | None = None,
+) -> tuple[str, str]:
+    """Generate a real Gemini AI response for Student AI Assistant or Teacher AI Teaching Assistant."""
+    is_teacher = user_role == "teacher"
+    system_instruction = (
+        TEACHER_CHAT_SYSTEM_INSTRUCTION if is_teacher else STUDENT_CHAT_SYSTEM_INSTRUCTION
+    )
+
+    lines: list[str] = [
+        f"User Role: {'Teacher' if is_teacher else 'Student'} ({user_name})",
+    ]
+    if subject:
+        lines.append(f"Subject Focus: {subject}")
+    if mode:
+        lines.append(f"Requested Mode: {mode}")
+
+    if history:
+        lines.append("\nRecent Conversation:")
+        for turn_role, turn_msg in history[-10:]:
+            speaker = "User" if turn_role == "user" else "Assistant"
+            lines.append(f"{speaker}: {turn_msg}")
+
+    lines.append(f"\nCurrent User Message:\n{message}")
+    lines.append(
+        "\nRespond clearly, accurately, and directly to the user's request above."
+    )
+
+    return _call_gemini_text(
+        settings=settings,
+        prompt="\n".join(lines),
+        system_instruction=system_instruction,
+        temperature=0.45,
+        key_manager=key_manager,
+    )
+
+
 __all__ = [
     "CmLessonAIOutput",
     "GeminiConfigError",
@@ -835,6 +970,7 @@ __all__ = [
     "GeminiServiceError",
     "StudioLessonAIOutput",
     "answer_student_doubt_with_gemini",
+    "generate_chat_assistant_reply",
     "generate_classmind_lesson_with_gemini",
     "generate_lesson_with_gemini",
     "generate_studio_lesson_with_gemini",

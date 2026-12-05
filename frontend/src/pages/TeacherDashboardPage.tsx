@@ -4,6 +4,7 @@ import {
   AlertCircle,
   BarChart3,
   BookOpen,
+  Bot,
   Check,
   ChevronDown,
   ChevronUp,
@@ -179,6 +180,13 @@ export function TeacherDashboardPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
+            <Link
+              to="/teacher/assistant"
+              className="inline-flex items-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-4 py-2.5 text-sm font-semibold text-violet-700 hover:bg-violet-100 shadow-2xs"
+            >
+              <Bot className="h-4 w-4 text-violet-600" />
+              <span>AI Teaching Assistant</span>
+            </Link>
             <Link
               to="/teacher/analytics"
               className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 shadow-2xs"

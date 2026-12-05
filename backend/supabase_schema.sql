@@ -188,3 +188,27 @@ CREATE POLICY "students_write_own_attempts" ON public.attempts
 
 CREATE POLICY "teachers_read_attempts_for_own_subjects" ON public.attempts
   FOR SELECT USING (auth.uid() = teacher_id);
+
+-- 9. chat_history (EduMate AI Assistant conversations scoped strictly per user)
+CREATE TABLE IF NOT EXISTS public.chat_history (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+  message TEXT NOT NULL,
+  subject_context TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS ix_chat_history_user_created
+  ON public.chat_history (user_id, created_at);
+
+ALTER TABLE public.chat_history ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "users_read_own_chat_history" ON public.chat_history
+  FOR SELECT USING (auth.uid()::text = user_id);
+
+CREATE POLICY "users_insert_own_chat_history" ON public.chat_history
+  FOR INSERT WITH CHECK (auth.uid()::text = user_id);
+
+CREATE POLICY "users_delete_own_chat_history" ON public.chat_history
+  FOR DELETE USING (auth.uid()::text = user_id);
