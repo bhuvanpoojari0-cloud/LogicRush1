@@ -1,9 +1,7 @@
 import type { HealthResponse, SystemConfigStatusResponse } from "../types/api";
 
 const configuredBaseUrl = (import.meta.env.VITE_API_BASE_URL || "").trim();
-const API_BASE_URL = (
-  configuredBaseUrl || (import.meta.env.DEV ? "" : "http://127.0.0.1:8000")
-).replace(/\/+$/, "");
+const API_BASE_URL = configuredBaseUrl.replace(/\/+$/, "");
 
 const AUTH_TOKEN_KEY = "edumate_auth_token";
 const AUTH_USER_KEY = "edumate_auth_user";
@@ -78,9 +76,9 @@ export async function apiFetch(
 
     const originHint =
       typeof window !== "undefined" ? window.location.origin : "the frontend";
-    const backendTarget = API_BASE_URL || "http://127.0.0.1:8000";
+    const backendTarget = API_BASE_URL || originHint;
     throw new Error(
-      `Unable to reach the EduMate AI backend at ${backendTarget}. Confirm the FastAPI server is running on port 8000 and CORS permits requests from ${originHint}.`
+      `Unable to reach the EduMate AI backend at ${backendTarget}. Confirm the backend server is running and reachable from ${originHint}.`
     );
   }
 }
