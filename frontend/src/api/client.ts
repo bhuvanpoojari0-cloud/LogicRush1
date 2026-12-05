@@ -1,7 +1,8 @@
 import type { HealthResponse, SystemConfigStatusResponse } from "../types/api";
 
+const configuredBaseUrl = (import.meta.env.VITE_API_BASE_URL || "").trim();
 const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000"
+  configuredBaseUrl || (import.meta.env.DEV ? "" : "http://127.0.0.1:8000")
 ).replace(/\/+$/, "");
 
 const AUTH_TOKEN_KEY = "edumate_auth_token";
@@ -77,8 +78,9 @@ export async function apiFetch(
 
     const originHint =
       typeof window !== "undefined" ? window.location.origin : "the frontend";
+    const backendTarget = API_BASE_URL || "http://127.0.0.1:8000";
     throw new Error(
-      `Unable to reach the EduMate AI backend at ${API_BASE_URL}. Confirm the FastAPI server is running on port 8000 and CORS permits requests from ${originHint}.`
+      `Unable to reach the EduMate AI backend at ${backendTarget}. Confirm the FastAPI server is running on port 8000 and CORS permits requests from ${originHint}.`
     );
   }
 }
@@ -93,7 +95,7 @@ export async function fetchHealth(
 
   if (!response.ok) {
     throw new Error(
-      `Backend health request failed with status ${response.status}`
+      await extractApiError(response, "Backend health request failed")
     );
   }
 
